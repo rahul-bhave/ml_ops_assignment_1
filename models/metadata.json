@@ -1,0 +1,90 @@
+{
+  "model_name": "logistic_regression",
+  "model_version": "1",
+  "mlflow_run_id": "16adec03cb764183a42259fb69a221ee",
+  "trained_at": "2026-12-19T08:24:16+00:00",
+  "features": [
+    "age",
+    "trestbps",
+    "chol",
+    "thalach",
+    "oldpeak",
+    "ca",
+    "cp",
+    "restecg",
+    "slope",
+    "thal",
+    "sex",
+    "fbs",
+    "exang"
+  ],
+  "best_params": {
+    "alpha": 3.0,
+    "class_weight": null
+  },
+  "cv_metrics": {
+    "cv_accuracy": 0.8428571428571429,
+    "cv_precision": 0.8781963802787601,
+    "cv_recall": 0.7743083003952569,
+    "cv_f1": 0.8188094714923982,
+    "cv_roc_auc": 0.9089096089096088,
+    "cv_accuracy_std": 0.01759731607035055,
+    "cv_precision_std": 0.07106862043455386,
+    "cv_recall_std": 0.0513134214891338,
+    "cv_f1_std": 0.015940747082022203,
+    "cv_roc_auc_std": 0.01826394460687536
+  },
+  "test_metrics": {
+    "test_accuracy": 0.8852459016393442,
+    "test_precision": 0.8387096774193549,
+    "test_recall": 0.9285714285714286,
+    "test_f1": 0.8813559322033898,
+    "test_roc_auc": 0.958874458874459
+  },
+  "selection_metric": "cv_roc_auc",
+  "training_ranges": {
+    "age": [
+      29.0,
+      77.0
+    ],
+    "trestbps": [
+      94.0,
+      200.0
+    ],
+    "chol": [
+      126.0,
+      564.0
+    ],
+    "thalach": [
+      71.0,
+      202.0
+    ],
+    "oldpeak": [
+      0.0,
+      6.2
+    ],
+    "ca": [
+      0.0,
+      3.0
+    ]
+  },
+  "sample_input": {
+    "age": 59.0,
+    "trestbps": 138.0,
+    "chol": 271.0,
+    "thalach": 182.0,
+    "oldpeak": 0.0,
+    "ca": 0.0,
+    "cp": 4.0,
+    "restecg": 2.0,
+    "slope": 1.0,
+    "thal": 3.0,
+    "sex": 1.0,
+    "fbs": 0.0,
+    "exang": 0.0
+  },
+  "environment": {
+    "python": "3.13.12",
+    "scikit_learn": "1.10.0"
+  }
+}

@@ -1,0 +1,199 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.13"
+  IMAGE_NAME: heart-api
+  MLFLOW_DISABLE_TELEMETRY: "true"
+
+jobs:
+  # ------------------------------------------------------------ 1. quality
+  lint-and-test:
+    name: Lint and unit tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The project is developed on Windows and deployed on Linux: test both.
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint (ruff)
+        run: ruff check --output-format=github .
+
+      - name: Unit tests (pytest)
+        run: pytest --junitxml=test-results.xml --cov --cov-report=term-missing --cov-report=xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: |
+            test-results.xml
+            coverage.xml
+
+  # ------------------------------------------------------------- 2. train
+  train:
+    name: Train and package model
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Acquire and clean data
+        run: |
+          python scripts/download_data.py
+          python -m src.data
+
+      - name: Train, tune and track
+        run: python -m src.train 2>&1 | tee training.log
+
+      - name: Publish metrics to the run summary
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import pandas as pd
+          df = pd.read_csv("reports/model_comparison.csv")
+          cols = ["model", "cv_roc_auc", "cv_accuracy", "test_roc_auc", "test_accuracy", "test_recall", "selected"]
+          print("### Model comparison\n")
+          print("| " + " | ".join(cols) + " |")
+          print("|" + "---|" * len(cols))
+          for _, row in df[cols].iterrows():
+              print("| " + " | ".join(f"{v:.4f}" if isinstance(v, float) else str(v) for v in row) + " |")
+          PY
+
+      - name: Upload model
+        uses: actions/upload-artifact@v4
+        with:
+          name: model
+          path: models/
+          if-no-files-found: error
+
+      - name: Upload MLflow store, reports and log
+        uses: actions/upload-artifact@v4
+        with:
+          name: training-outputs
+          path: |
+            mlflow.db
+            mlruns/
+            reports/
+            training.log
+
+  # ------------------------------------------------------ 3. container
+  docker:
+    name: Build and smoke-test image
+    needs: train
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download model
+        uses: actions/download-artifact@v4
+        with:
+          name: model
+          path: models/
+
+      - name: Build image
+        run: docker build -t $IMAGE_NAME:${{ github.sha }} -t $IMAGE_NAME:1.0.0 .
+
+      - name: Run container
+        run: |
+          docker run -d --name api -p 8000:8000 $IMAGE_NAME:1.0.0
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8000/ready && break
+            sleep 1
+          done
+
+      - name: Smoke test /predict
+        run: |
+          response=$(curl -fsS -X POST http://127.0.0.1:8000/predict \
+            -H "Content-Type: application/json" -d @sample_request.json)
+          echo "$response"
+          echo "$response" | python -c "import json,sys; r=json.load(sys.stdin); assert r['prediction'] in (0,1) and 0.5 <= r['confidence'] <= 1"
+          curl -fsS http://127.0.0.1:8000/metrics | grep heart_api_predictions_total
+
+      - name: Container logs
+        if: always()
+        run: docker logs api
+
+      - name: Push to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          repo=$(echo "ghcr.io/${{ github.repository }}/$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')
+          docker tag $IMAGE_NAME:1.0.0 "$repo:${{ github.sha }}"
+          docker tag $IMAGE_NAME:1.0.0 "$repo:latest"
+          docker push "$repo:${{ github.sha }}"
+          docker push "$repo:latest"
+
+  # ------------------------------------------- 4. deploy to Minikube
+  deploy-minikube:
+    name: Deploy to Minikube and verify
+    needs: docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download model
+        uses: actions/download-artifact@v4
+        with:
+          name: model
+          path: models/
+
+      - name: Start Minikube
+        uses: medyagh/setup-minikube@latest
+
+      - name: Build image and load it into Minikube
+        run: |
+          docker build -t heart-api:1.0.0 .
+          minikube image load heart-api:1.0.0
+
+      - name: Apply manifests
+        run: |
+          kubectl apply -k k8s/
+          kubectl -n heart-mlops rollout status deployment/heart-api --timeout=180s
+
+      - name: Verify /predict through the Service
+        run: |
+          kubectl -n heart-mlops port-forward svc/heart-api 8081:8080 &
+          sleep 5
+          curl -fsS http://127.0.0.1:8081/health
+          curl -fsS -X POST http://127.0.0.1:8081/predict \
+            -H "Content-Type: application/json" -d @sample_request.json
+
+      - name: Cluster state
+        if: always()
+        run: |
+          kubectl -n heart-mlops get all
+          kubectl -n heart-mlops logs deployment/heart-api --tail=30 || true
